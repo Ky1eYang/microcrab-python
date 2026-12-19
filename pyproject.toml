@@ -1,0 +1,21 @@
+[project]
+name = "microcrab"
+version = "0.1.15"
+description = "Async Python bindings for the microcrab agent session runtime"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["maturin>=1.13,<2"]
+
+[build-system]
+requires = ["maturin>=1.13,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+module-name = "microcrab._core"
+python-packages = ["microcrab"]
+python-source = "src"
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.rs" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }]
