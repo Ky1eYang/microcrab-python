@@ -5,6 +5,7 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 
@@ -25,22 +26,170 @@ class Model:
     headers: Mapping[str, str] | None = field(default=None, repr=False)
     timeout_ms: int = 60_000
     max_request_bytes: int | None = None
+    reasoning_effort: str | None = None
+    max_output_tokens: int | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        return {
+            "endpoint": self.endpoint,
+            "model": self.model,
+            "api_key": self.api_key,
+            "protocol": self.protocol,
+            "auth": self.auth,
+            "headers": dict(self.headers or {}),
+            "timeout_ms": self.timeout_ms,
+            "max_request_bytes": self.max_request_bytes,
+            "reasoning_effort": self.reasoning_effort,
+            "max_output_tokens": self.max_output_tokens,
+        }
+
+
+_DECISION_PROTOCOL_MAP: dict[str, str] = {
+    "systemone": "systemone",
+    "openai-decision": "openai-decision",
+    "google-decision": "google-decision",
+    "openai": "openai-decision",
+    "google": "google-decision",
+}
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecisionModel:
+    endpoint: str = field(repr=False)
+    model: str
+    api_key: str | None = field(default=None, repr=False)
+    protocol: Literal["systemone", "openai-decision", "google-decision", "openai", "google"] = "openai-decision"
+    auth: Literal["native", "bearer"] = "native"
+    headers: Mapping[str, str] | None = field(default=None, repr=False)
+    timeout_ms: int = 30_000
+    max_request_bytes: int | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        normalized = _DECISION_PROTOCOL_MAP.get(self.protocol)
+        if normalized is None:
+            raise ValueError(f"unsupported decision protocol: {self.protocol}")
+        return {
+            "endpoint": self.endpoint,
+            "model": self.model,
+            "api_key": self.api_key,
+            "protocol": normalized,
+            "auth": self.auth,
+            "headers": dict(self.headers or {}),
+            "timeout_ms": self.timeout_ms,
+            "max_request_bytes": self.max_request_bytes,
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelRoles:
+    functional_generate: Model | None = None
+    delegate_generate: Model | None = None
+    functional_decision: DecisionModel | Model | None = None
+
+    def __post_init__(self) -> None:
+        if self.functional_generate is not None and not isinstance(self.functional_generate, Model):
+            raise TypeError("functional_generate must be a Model or None")
+        if self.delegate_generate is not None and not isinstance(self.delegate_generate, Model):
+            raise TypeError("delegate_generate must be a Model or None")
+        if self.functional_decision is not None and not isinstance(
+            self.functional_decision, (DecisionModel, Model)
+        ):
+            raise TypeError("functional_decision must be a DecisionModel, Model, or None")
+
+    def _payload(self) -> dict[str, Any]:
+        decision_payload: dict[str, Any] | None = None
+        if isinstance(self.functional_decision, DecisionModel):
+            decision_payload = {"kind": "native", "config": self.functional_decision._payload()}
+        elif isinstance(self.functional_decision, Model):
+            decision_payload = {"kind": "generate", "model": self.functional_decision._payload()}
+        return {
+            "functional_generate": (
+                self.functional_generate._payload() if self.functional_generate is not None else None
+            ),
+            "delegate_generate": (
+                self.delegate_generate._payload() if self.delegate_generate is not None else None
+            ),
+            "functional_decision": decision_payload,
+        }
+
+
+@dataclass(frozen=True)
+class TextPart:
+    text: str
+
+    def _payload(self) -> dict[str, Any]:
+        if not isinstance(self.text, str):
+            raise TypeError("TextPart.text must be a string")
+        return {"type": "text", "text": self.text}
+
+
+@dataclass(frozen=True)
+class ImagePart:
+    _source: dict[str, Any] = field(repr=False)
+    media_type: str | None = None
+    kind: Literal["data", "path", "url"] = "data"
+
+    @classmethod
+    def from_bytes(cls, data: bytes | bytearray, media_type: str) -> ImagePart:
+        if not isinstance(data, (bytes, bytearray)):
+            raise TypeError("image data must be bytes or bytearray")
+        if not isinstance(media_type, str) or not media_type.strip():
+            raise ValueError("image media_type must be a nonempty string")
+        raw = bytes(data)
+        return cls(
+            {"type": "data", "media_type": media_type, "data": list(raw)},
+            media_type=media_type,
+            kind="data",
+        )
+
+    @classmethod
+    def from_path(cls, path: str | Path) -> ImagePart:
+        if not isinstance(path, (str, Path)):
+            raise TypeError("image path must be str or Path")
+        return cls({"type": "path", "path": str(Path(path))}, media_type=None, kind="path")
+
+    @classmethod
+    def from_url(cls, url: str) -> ImagePart:
+        if not isinstance(url, str) or not url.strip():
+            raise ValueError("image url must be a nonempty string")
+        return cls({"type": "url", "url": url}, media_type=None, kind="url")
+
+    def _payload(self) -> dict[str, Any]:
+        return {"type": "image", "source": dict(self._source)}
+
+
+InputPart = TextPart | ImagePart
 
 
 @dataclass(frozen=True)
 class Input:
-    text: str
+    text: str | None = None
     _: KW_ONLY
+    parts: Sequence[InputPart] = ()
     variables: Mapping[str, Any] | None = None
     remove: Sequence[str] = ()
 
-    def _encode(self) -> str:
-        if not isinstance(self.text, str) or isinstance(self.remove, str):
-            raise TypeError("expected text and a sequence of variable names")
-        return json.dumps({
-            "parts": [{"type": "text", "text": self.text}],
+    def _payload(self) -> dict[str, Any]:
+        if isinstance(self.remove, str) or isinstance(self.parts, (str, bytes)):
+            raise TypeError("parts and remove must be sequences, not strings")
+        encoded_parts: list[dict[str, Any]] = []
+        if self.text is not None:
+            if not isinstance(self.text, str):
+                raise TypeError("expected text to be a string")
+            encoded_parts.append(TextPart(self.text)._payload())
+        for part in self.parts:
+            if not isinstance(part, (TextPart, ImagePart)):
+                raise TypeError("parts must contain TextPart or ImagePart instances")
+            encoded_parts.append(part._payload())
+        if not encoded_parts:
+            raise ValueError("input requires text or at least one part")
+        return {
+            "parts": encoded_parts,
             "variables": {"set": dict(self.variables or {}), "remove": list(self.remove)},
-        }, allow_nan=False)
+        }
+
+    def _encode(self) -> str:
+        return json.dumps(self._payload(), allow_nan=False)
 
 
 @dataclass(frozen=True)
@@ -157,6 +306,323 @@ class Usage:
 
 
 @dataclass(frozen=True)
+class GenerateOutput:
+    content: str = field(repr=False)
+    usage: Usage
+    elapsed_ms: int
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> GenerateOutput:
+        return cls(
+            content=data["content"],
+            usage=Usage._parse(data["usage"]),
+            elapsed_ms=data["elapsed_ms"],
+        )
+
+
+@dataclass(frozen=True)
+class DecisionMessage:
+    role: str
+    content: str = field(repr=False)
+
+    def _payload(self) -> dict[str, str]:
+        return {"role": self.role, "content": self.content}
+
+
+@dataclass(frozen=True)
+class ChoiceOption:
+    label: str
+    description: str | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"label": self.label}
+        if self.description is not None:
+            out["description"] = self.description
+        return out
+
+
+@dataclass(frozen=True)
+class ScoreLevel:
+    label: str
+    value: float
+    description: str | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"label": self.label, "value": self.value}
+        if self.description is not None:
+            out["description"] = self.description
+        return out
+
+
+@dataclass(frozen=True)
+class PredicateQuestion:
+    prompt: str
+    criteria: Sequence[str] | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": "predicate", "prompt": self.prompt}
+        if self.criteria is not None:
+            out["criteria"] = list(self.criteria)
+        return out
+
+
+@dataclass(frozen=True)
+class ChoiceQuestion:
+    prompt: str
+    options: Sequence[ChoiceOption]
+    criteria: Sequence[str] | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "type": "choice",
+            "prompt": self.prompt,
+            "options": [opt._payload() for opt in self.options],
+        }
+        if self.criteria is not None:
+            out["criteria"] = list(self.criteria)
+        return out
+
+
+@dataclass(frozen=True)
+class ScoreQuestion:
+    prompt: str
+    levels: Sequence[ScoreLevel]
+    criteria: Sequence[str] | None = None
+
+    def _payload(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "type": "score",
+            "prompt": self.prompt,
+            "levels": [level._payload() for level in self.levels],
+        }
+        if self.criteria is not None:
+            out["criteria"] = list(self.criteria)
+        return out
+
+
+DecisionQuestion = PredicateQuestion | ChoiceQuestion | ScoreQuestion
+
+
+@dataclass(frozen=True)
+class DecisionUsage:
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    cached_tokens: int | None = None
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> DecisionUsage:
+        return cls(
+            input_tokens=data.get("input_tokens"),
+            output_tokens=data.get("output_tokens"),
+            total_tokens=data.get("total_tokens"),
+            cached_tokens=data.get("cached_tokens"),
+        )
+
+
+@dataclass(frozen=True)
+class PredicateAnswer:
+    probability: float
+    confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class ChoiceAnswer:
+    selected: str
+    probabilities: dict[str, float]
+    confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class ScoreAnswer:
+    score: float
+    probabilities: dict[str, float]
+    confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class RefusedAnswer:
+    reason: str
+
+
+@dataclass(frozen=True)
+class ErrorAnswer:
+    message: str
+    code: str | None = None
+
+
+DecisionAnswer = PredicateAnswer | ChoiceAnswer | ScoreAnswer | RefusedAnswer | ErrorAnswer
+
+
+def _parse_decision_answer(raw: dict[str, Any]) -> DecisionAnswer:
+    kind = raw.get("type")
+    if kind == "predicate":
+        return PredicateAnswer(probability=raw["probability"], confidence=raw.get("confidence"))
+    if kind == "choice":
+        return ChoiceAnswer(
+            selected=raw["selected"],
+            probabilities=dict(raw.get("probabilities", {})),
+            confidence=raw.get("confidence"),
+        )
+    if kind == "score":
+        return ScoreAnswer(
+            score=raw["score"],
+            probabilities=dict(raw.get("probabilities", {})),
+            confidence=raw.get("confidence"),
+        )
+    if kind == "refused":
+        return RefusedAnswer(reason=raw["reason"])
+    if kind == "error":
+        return ErrorAnswer(message=raw["message"], code=raw.get("code"))
+    raise MicroCrabError("protocol", f"unsupported decision answer type {kind}")
+
+
+@dataclass(frozen=True)
+class DecisionOutput:
+    answers: dict[str, DecisionAnswer]
+    model: str | None
+    backend: Literal["native", "generated"] | None
+    usage: DecisionUsage | None
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> DecisionOutput:
+        usage_raw = data.get("usage")
+        return cls(
+            answers={k: _parse_decision_answer(v) for k, v in data["answers"].items()},
+            model=data.get("model"),
+            backend=data.get("backend"),
+            usage=DecisionUsage._parse(usage_raw) if usage_raw is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class SlashArgSpec:
+    name: str
+    description: str
+    required: bool = False
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> SlashArgSpec:
+        return cls(
+            name=data["name"],
+            description=data["description"],
+            required=bool(data.get("required", False)),
+        )
+
+
+@dataclass(frozen=True)
+class SlashCommandSpec:
+    name: str
+    description: str
+    usage: str
+    args: tuple[SlashArgSpec, ...] = ()
+    allow_while_busy: bool = False
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> SlashCommandSpec:
+        return cls(
+            name=data["name"],
+            description=data["description"],
+            usage=data["usage"],
+            args=tuple(SlashArgSpec._parse(a) for a in data.get("args", ())),
+            allow_while_busy=bool(data.get("allow_while_busy", False)),
+        )
+
+
+@dataclass(frozen=True)
+class SlashInvocation:
+    command: str
+    raw_args: str = ""
+
+    def _payload(self) -> dict[str, str]:
+        if not isinstance(self.command, str) or not self.command.strip():
+            raise ValueError("slash command name must be a nonempty string")
+        if not isinstance(self.raw_args, str):
+            raise TypeError("slash raw_args must be a string")
+        return {"command": self.command, "raw_args": self.raw_args}
+
+
+@dataclass(frozen=True)
+class SlashControlOutput:
+    command: str
+    raw_args: str = field(repr=False)
+    output: str = field(repr=False)
+    visibility: Literal["ephemeral", "recorded"]
+    rejected: bool = False
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> SlashControlOutput:
+        return cls(
+            command=data["command"],
+            raw_args=data.get("raw_args", ""),
+            output=data["output"],
+            visibility=data["visibility"],
+            rejected=bool(data.get("rejected", False)),
+        )
+
+
+@dataclass(frozen=True)
+class SlashSettlement:
+    epoch_id: int
+    turn_id: int
+    command: str
+    raw_args: str = field(repr=False)
+    output: str = field(repr=False)
+    visibility: Literal["ephemeral", "recorded"]
+    rejected: bool
+    llm_calls: int
+    tokens_used: int
+    invocations: tuple[SlashInvocation, ...] = ()
+    control_outputs: tuple[SlashControlOutput, ...] = ()
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> SlashSettlement:
+        return cls(
+            epoch_id=data["epoch_id"],
+            turn_id=data["turn_id"],
+            command=data["command"],
+            raw_args=data.get("raw_args", ""),
+            output=data["output"],
+            visibility=data["visibility"],
+            rejected=bool(data["rejected"]),
+            llm_calls=data["llm_calls"],
+            tokens_used=data["tokens_used"],
+            invocations=tuple(
+                SlashInvocation(inv["command"], inv.get("raw_args", ""))
+                for inv in data.get("invocations", ())
+            ),
+            control_outputs=tuple(
+                SlashControlOutput._parse(item) for item in data.get("control_outputs", ())
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class Travel:
+    _payload: Any
+
+    @classmethod
+    def undo(cls) -> Travel:
+        return cls("Undo")
+
+    @classmethod
+    def redo(cls) -> Travel:
+        return cls("Redo")
+
+    @classmethod
+    def undo_to(cls, checkpoint_id: str) -> Travel:
+        if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
+            raise ValueError("checkpoint_id must be a nonempty string")
+        return cls({"UndoTo": {"checkpoint_id": checkpoint_id}})
+
+    @classmethod
+    def to(cls, checkpoint_id: str) -> Travel:
+        if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
+            raise ValueError("checkpoint_id must be a nonempty string")
+        return cls({"To": {"checkpoint_id": checkpoint_id}})
+
+
+@dataclass(frozen=True)
 class AuditEvent:
     sequence: int
     event: str
@@ -176,6 +642,7 @@ class TurnOutcome:
     rounds: int
     stop_reason: str
     usage: Usage
+    slash: SlashSettlement | None = None
 
 
 @dataclass(frozen=True)
@@ -213,9 +680,16 @@ def _event(data: str) -> Event:
     envelope = json.loads(data)
     if envelope["type"] == "finished":
         result = envelope["outcome"]
-        return TurnFinished(TurnOutcome(
-            result["content"], result["rounds"], result["stop_reason"], Usage._parse(result["usage"])
-        ))
+        slash_raw = result.get("slash")
+        return TurnFinished(
+            TurnOutcome(
+                result["content"],
+                result["rounds"],
+                result["stop_reason"],
+                Usage._parse(result["usage"]),
+                SlashSettlement._parse(slash_raw) if slash_raw is not None else None,
+            )
+        )
     event = envelope["event"]
     match event.pop("type"):
         case "text_delta":

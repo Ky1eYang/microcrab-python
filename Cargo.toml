@@ -1,6 +1,6 @@
 [package]
 name = "microcrab"
-version = "0.1.15"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -12,7 +12,8 @@ name = "_core"
 crate-type = ["cdylib"]
 
 [dependencies]
-microcrab-embed = { path = "../microcrab-core/crates/embed", default-features = false, features = ["tls-rustls"] }
+microcrab-embed = { path = "../microcrab-core/crates/embed", default-features = false, features = ["tls-rustls", "native-host"] }
+microcrab-generate-transport = { path = "../microcrab-core/crates/transport/generate", default-features = false, features = ["tls-rustls"] }
 pyo3 = "0.30"
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 serde = { version = "1", features = ["derive"] }
