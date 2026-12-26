@@ -1,11 +1,47 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 class NativeError(RuntimeError): ...
 
 class Cancellation:
     def is_cancelled(self) -> bool: ...
     def wait(self) -> Awaitable[None]: ...
+
+class NativeMemoryStorage:
+    def __init__(self) -> None: ...
+
+class NativeGrpcHost:
+    @staticmethod
+    def connect(
+        url: str,
+        token: str | None = None,
+        directory: str | None = None,
+        project_id: str = "python-session",
+        origin: str = "http://localhost",
+        expected_host_id: str | None = None,
+        expected_workspace_id: str | None = None,
+    ) -> Awaitable[NativeGrpcHost]: ...
+    @property
+    def host_id(self) -> str: ...
+    @property
+    def workspace_id(self) -> str: ...
+    @property
+    def platform(self) -> str: ...
+    @property
+    def is_connected(self) -> bool: ...
+    def close(self) -> Awaitable[None]: ...
+
+class NativeEngine:
+    def __init__(self) -> None: ...
+    def probe_agent(
+        self,
+        agent_path: Path | None = None,
+        agent_bytes: bytes | None = None,
+        host: Any | None = None,
+        workspace: Path | None = None,
+    ) -> Awaitable[str]: ...
+    def shutdown(self) -> Awaitable[None]: ...
 
 class NativeTurn:
     def read(self) -> Awaitable[str]: ...
@@ -19,6 +55,10 @@ class NativeSession:
         workspace: Path,
         agent_path: Path | None = None,
         agent_bytes: bytes | None = None,
+        engine: NativeEngine | None = None,
+        host: Any | None = None,
+        storage: Any | None = None,
+        subagents: Sequence[tuple[Path | None, bytes | None, str | None]] | None = None,
     ) -> Awaitable[NativeSession]: ...
     @property
     def id(self) -> str: ...

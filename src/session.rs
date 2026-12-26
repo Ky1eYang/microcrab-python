@@ -1,11 +1,13 @@
 use crate::callback::{Callbacks, ExternalTool};
+use crate::engine::{NativeEngine, default_engine};
+use crate::multi_agent::{ManagedMultiSession, ManagedOpenArgs, TurnBackend};
 use crate::turn::NativeTurn;
 use crate::{decode, native_error};
 use microcrab_embed::{
     AuthMode, CancellationToken, ControlGenerateRequest, DecisionConfig, DecisionModel,
-    DecisionRequest, EmbedEngine, EmbedError, EmbedModelSource, EmbedSession, EngineConfig, Model,
-    ModelRoles, Permission, PermissionConfig, Protocol, SessionInput, SlashInvocation,
-    ToolDefinition, TransportConfig, Travel, WasmAgentConfig, WasmAgentSource,
+    DecisionRequest, EmbedEngine, EmbedError, EmbedModelSource, EmbedSession, Model, ModelRoles,
+    Permission, PermissionConfig, Protocol, SessionInput, SlashInvocation, ToolDefinition,
+    TransportConfig, Travel, WasmAgentConfig, WasmAgentSource,
 };
 use microcrab_generate_transport::OpenAiCompatibleRequestOptions;
 use pyo3::prelude::*;
@@ -75,6 +77,12 @@ struct Options {
     #[serde(default)]
     roles: RolesWire,
     #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    restore: bool,
+    #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
     system: Option<String>,
@@ -140,16 +148,47 @@ fn encode<T: Serialize>(value: &T) -> PyResult<String> {
     serde_json::to_string(value).map_err(|err| native_error(EmbedError::from(err)))
 }
 
+enum SessionBackend {
+    Embed(EmbedSession),
+    Managed(ManagedMultiSession),
+}
+
 #[pyclass(module = "microcrab._core", frozen)]
 pub(crate) struct NativeSession {
-    inner: Arc<EmbedSession>,
-    engine: Arc<EmbedEngine>,
+    inner: Arc<SessionBackend>,
+    _engine: Arc<EmbedEngine>,
 }
+
+fn parse_agent_spec(
+    path: Option<PathBuf>,
+    bytes: Option<Vec<u8>>,
+    sha256: Option<String>,
+) -> Result<Option<WasmAgentConfig>, EmbedError> {
+    match (path, bytes) {
+        (Some(_), Some(_)) => Err(EmbedError::Config(
+            "specify at most one of agent path or bytes".into(),
+        )),
+        (Some(p), None) => Ok(Some(WasmAgentConfig {
+            source: WasmAgentSource::Path(p),
+            expected_sha256: sha256,
+            limits: Default::default(),
+        })),
+        (None, Some(b)) => Ok(Some(WasmAgentConfig {
+            source: WasmAgentSource::Bytes(Arc::from(b)),
+            expected_sha256: sha256,
+            limits: Default::default(),
+        })),
+        (None, None) => Ok(None),
+    }
+}
+
+type RawAgentArg = (Option<PathBuf>, Option<Vec<u8>>, Option<String>);
 
 #[pymethods]
 impl NativeSession {
     #[staticmethod]
-    #[pyo3(signature = (options, callback, workspace, agent_path=None, agent_bytes=None))]
+    #[pyo3(signature = (options, callback, workspace, agent_path=None, agent_bytes=None, engine=None, host=None, storage=None, subagents=None))]
+    #[allow(clippy::too_many_arguments)]
     fn open<'py>(
         py: Python<'py>,
         options: String,
@@ -157,89 +196,176 @@ impl NativeSession {
         workspace: PathBuf,
         agent_path: Option<PathBuf>,
         agent_bytes: Option<Vec<u8>>,
+        engine: Option<PyRef<'py, NativeEngine>>,
+        host: Option<Py<PyAny>>,
+        storage: Option<Py<PyAny>>,
+        subagents: Option<Vec<RawAgentArg>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let callbacks = Arc::new(Callbacks::new(callback, get_current_locals(py)?));
+        let locals = get_current_locals(py)?;
+        let callbacks = Arc::new(Callbacks::new(callback, locals.clone()));
+        let engine_arc = match engine {
+            Some(eng) => eng.inner(),
+            None => default_engine()?,
+        };
+        let resolved_host = match host {
+            Some(carrier) => Some(crate::py_host::resolve_embed_host_config(
+                py,
+                carrier,
+                locals.clone(),
+            )?),
+            None => None,
+        };
+        let options_decoded: Options = decode(&options, "session settings")?;
+        let resolved_storage = match storage {
+            Some(backend) => Some(crate::storage::resolve_storage_port(py, backend, locals)?),
+            None => None,
+        };
+
         future_into_py(py, async move {
-            let options: Options = decode(&options, "session settings")?;
-            let wasm_agent = match (agent_path, agent_bytes) {
-                (Some(_), Some(_)) => {
-                    return Err(native_error(EmbedError::Config(
-                        "specify at most one of agent path or bytes".into(),
-                    )));
+            let options = options_decoded;
+            let wasm_agent =
+                parse_agent_spec(agent_path, agent_bytes, options.agent_sha256).map_err(native_error)?;
+            let mut subagent_cfgs = Vec::new();
+            if let Some(items) = subagents {
+                for (sp, sb, ss) in items {
+                    if let Some(cfg) = parse_agent_spec(sp, sb, ss).map_err(native_error)? {
+                        subagent_cfgs.push(cfg);
+                    }
                 }
-                (Some(path), None) => Some(WasmAgentConfig {
-                    source: WasmAgentSource::Path(path),
-                    expected_sha256: options.agent_sha256,
-                    limits: Default::default(),
-                }),
-                (None, Some(bytes)) => Some(WasmAgentConfig {
-                    source: WasmAgentSource::Bytes(Arc::from(bytes)),
-                    expected_sha256: options.agent_sha256,
-                    limits: Default::default(),
-                }),
-                (None, None) => None,
-            };
+            }
             let main = build_generate_model(options.model).map_err(native_error)?;
             let roles = build_roles(options.roles).map_err(native_error)?;
-            let engine = EmbedEngine::new(EngineConfig {
-                runtime_handle: Some(get_runtime().handle().clone()),
-                ..EngineConfig::default()
-            })
-            .map_err(native_error)?;
-            let mut cfg =
-                engine.session_config(workspace, EmbedModelSource::Assembled(main));
-            cfg.roles = roles;
-            cfg.system_prompt = options.system;
-            cfg.auto_start = true;
-            cfg.wasm_agent = wasm_agent;
-            cfg.initial_mode = options.mode;
-            cfg.permissions = PermissionConfig {
-                overrides: options.permissions,
-                review: options.action_review,
-                ..PermissionConfig::default()
-            };
-            cfg.review_timeout_ms = options.permission_timeout_ms;
-            if options.permission_callback {
-                cfg.permission_reviewer = Some(callbacks.clone());
+            let owner = options.owner.unwrap_or_else(|| "local".into());
+            let session_id = options
+                .session_id
+                .unwrap_or_else(|| format!("embed-{}", uuid::Uuid::new_v4()));
+            if let Some(st) = &resolved_storage {
+                st.ensure_session(&owner, &session_id, &session_id, None, options.restore)
+                    .await
+                    .map_err(native_error)?;
             }
-            if options.audit {
-                cfg.auditor = Some(callbacks.clone());
+
+            if subagent_cfgs.is_empty() {
+                let storage_port = resolved_storage.map(|st| (st.port(), owner, options.restore));
+                let mut cfg = match resolved_host {
+                    Some((_, host_arc)) => {
+                        engine_arc.session_config_with_host(host_arc, EmbedModelSource::Assembled(main))
+                    }
+                    None => engine_arc.session_config(workspace, EmbedModelSource::Assembled(main)),
+                };
+                cfg.session_id = session_id;
+                cfg.storage_port = storage_port;
+                cfg.roles = roles;
+                cfg.system_prompt = options.system;
+                cfg.auto_start = true;
+                cfg.wasm_agent = wasm_agent;
+                cfg.initial_mode = options.mode;
+                cfg.permissions = PermissionConfig {
+                    overrides: options.permissions,
+                    review: options.action_review,
+                    ..PermissionConfig::default()
+                };
+                cfg.review_timeout_ms = options.permission_timeout_ms;
+                if options.permission_callback {
+                    cfg.permission_reviewer = Some(callbacks.clone());
+                }
+                if options.audit {
+                    cfg.auditor = Some(callbacks.clone());
+                }
+                for definition in options.tools {
+                    cfg.external_tools.push(Arc::new(ExternalTool {
+                        definition,
+                        callbacks: callbacks.clone(),
+                    }));
+                }
+                let session = engine_arc.open_session(cfg).await.map_err(native_error)?;
+                Ok(Self {
+                    inner: Arc::new(SessionBackend::Embed(session)),
+                    _engine: engine_arc,
+                })
+            } else {
+                let storage_port = resolved_storage.map(|st| (st, owner, options.restore));
+                let host_arc = match resolved_host {
+                    Some((_, h)) => h,
+                    None => crate::py_host::native_host_arc(workspace, None, None)?,
+                };
+                let mut external_tools: Vec<Arc<dyn microcrab_embed::EmbedExternalTool>> =
+                    Vec::with_capacity(options.tools.len());
+                for definition in options.tools {
+                    external_tools.push(Arc::new(ExternalTool {
+                        definition,
+                        callbacks: callbacks.clone(),
+                    }));
+                }
+                let managed = ManagedMultiSession::open(ManagedOpenArgs {
+                    session_id,
+                    host: host_arc,
+                    main_model: main,
+                    roles,
+                    wasm_agent,
+                    subagents: subagent_cfgs,
+                    initial_mode: options.mode,
+                    system_prompt: options.system,
+                    permissions: PermissionConfig {
+                        overrides: options.permissions,
+                        review: options.action_review,
+                        ..PermissionConfig::default()
+                    },
+                    permission_reviewer: options
+                        .permission_callback
+                        .then(|| callbacks.clone() as Arc<dyn microcrab_embed::EmbedPermissionReviewer>),
+                    review_timeout_ms: options.permission_timeout_ms,
+                    auditor: options
+                        .audit
+                        .then(|| callbacks.clone() as Arc<dyn microcrab_embed::EmbedAuditor>),
+                    external_tools,
+                    storage_port,
+                    runtime_handle: get_runtime().handle().clone(),
+                })
+                .await
+                .map_err(native_error)?;
+                Ok(Self {
+                    inner: Arc::new(SessionBackend::Managed(managed)),
+                    _engine: engine_arc,
+                })
             }
-            for definition in options.tools {
-                cfg.external_tools.push(Arc::new(ExternalTool {
-                    definition,
-                    callbacks: callbacks.clone(),
-                }));
-            }
-            let session = engine.open_session(cfg).await.map_err(native_error)?;
-            Ok(Self {
-                inner: Arc::new(session),
-                engine: Arc::new(engine),
-            })
         })
     }
 
     #[getter]
     fn id(&self) -> String {
-        self.inner.session_id()
+        match &*self.inner {
+            SessionBackend::Embed(s) => s.session_id(),
+            SessionBackend::Managed(s) => s.session_id(),
+        }
     }
 
     #[getter]
     fn agent_digest(&self) -> Option<String> {
-        self.inner.wasm_agent_digest()
+        match &*self.inner {
+            SessionBackend::Embed(s) => s.wasm_agent_digest(),
+            SessionBackend::Managed(s) => s.wasm_agent_digest(),
+        }
     }
 
     fn replace_model_roles(&self, roles: String) -> PyResult<()> {
         let wire: RolesWire = decode(&roles, "model roles")?;
         let built = build_roles(wire).map_err(native_error)?;
-        self.inner.replace_model_roles(built).map_err(native_error)
+        match &*self.inner {
+            SessionBackend::Embed(s) => s.replace_model_roles(built),
+            SessionBackend::Managed(s) => s.replace_model_roles(built),
+        }
+        .map_err(native_error)
     }
 
     fn submit<'py>(&self, py: Python<'py>, input: String) -> PyResult<Bound<'py, PyAny>> {
         let session = self.inner.clone();
         future_into_py(py, async move {
             let input: SessionInput = decode(&input, "session input")?;
-            let turn = session.submit(input).await.map_err(native_error)?;
+            let turn = match &*session {
+                SessionBackend::Embed(s) => TurnBackend::Embed(s.submit(input).await.map_err(native_error)?),
+                SessionBackend::Managed(s) => TurnBackend::Managed(s.submit(input).await.map_err(native_error)?),
+            };
             Ok(NativeTurn::new(turn))
         })
     }
@@ -249,10 +375,11 @@ impl NativeSession {
         future_into_py(py, async move {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
-            let specs = session
-                .list_slash_commands(cancel)
-                .await
-                .map_err(native_error)?;
+            let specs = match &*session {
+                SessionBackend::Embed(s) => s.list_slash_commands(cancel).await,
+                SessionBackend::Managed(s) => s.list_slash_commands(cancel).await,
+            }
+            .map_err(native_error)?;
             encode(&specs)
         })
     }
@@ -265,10 +392,18 @@ impl NativeSession {
         let session = self.inner.clone();
         future_into_py(py, async move {
             let wire: SlashBatchWire = decode(&batch, "slash batch")?;
-            let turn = session
-                .execute_slash_batch(wire.commands, wire.user_input, CancellationToken::new())
-                .await
-                .map_err(native_error)?;
+            let turn = match &*session {
+                SessionBackend::Embed(s) => TurnBackend::Embed(
+                    s.execute_slash_batch(wire.commands, wire.user_input, CancellationToken::new())
+                        .await
+                        .map_err(native_error)?,
+                ),
+                SessionBackend::Managed(s) => TurnBackend::Managed(
+                    s.execute_slash_batch(wire.commands, wire.user_input, CancellationToken::new())
+                        .await
+                        .map_err(native_error)?,
+                ),
+            };
             Ok(NativeTurn::new(turn))
         })
     }
@@ -279,7 +414,11 @@ impl NativeSession {
             let request: ControlGenerateRequest = decode(&request, "generate request")?;
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
-            let response = session.generate(request, cancel).await.map_err(native_error)?;
+            let response = match &*session {
+                SessionBackend::Embed(s) => s.generate(request, cancel).await,
+                SessionBackend::Managed(s) => s.generate(request, cancel).await,
+            }
+            .map_err(native_error)?;
             encode(&response)
         })
     }
@@ -290,7 +429,11 @@ impl NativeSession {
             let request: DecisionRequest = decode(&request, "decision request")?;
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
-            let response = session.decision(request, cancel).await.map_err(native_error)?;
+            let response = match &*session {
+                SessionBackend::Embed(s) => s.decision(request, cancel).await,
+                SessionBackend::Managed(s) => s.decision(request, cancel).await,
+            }
+            .map_err(native_error)?;
             encode(&response)
         })
     }
@@ -298,7 +441,11 @@ impl NativeSession {
     fn checkpoint<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let session = self.inner.clone();
         future_into_py(py, async move {
-            session.checkpoint().await.map_err(native_error)
+            match &*session {
+                SessionBackend::Embed(s) => s.checkpoint().await,
+                SessionBackend::Managed(s) => s.checkpoint().await,
+            }
+            .map_err(native_error)
         })
     }
 
@@ -306,36 +453,52 @@ impl NativeSession {
         let session = self.inner.clone();
         future_into_py(py, async move {
             let via: Travel = decode(&via, "travel target")?;
-            session.travel(via).await.map_err(native_error)
+            match &*session {
+                SessionBackend::Embed(s) => s.travel(via).await,
+                SessionBackend::Managed(s) => s.travel(via).await,
+            }
+            .map_err(native_error)
         })
     }
 
     fn select_mode<'py>(&self, py: Python<'py>, mode: String) -> PyResult<Bound<'py, PyAny>> {
         let session = self.inner.clone();
         future_into_py(py, async move {
-            session.select_mode(mode).await.map_err(native_error)
+            match &*session {
+                SessionBackend::Embed(s) => s.select_mode(mode).await,
+                SessionBackend::Managed(s) => s.select_mode(mode).await,
+            }
+            .map_err(native_error)
         })
     }
 
     #[getter]
     fn audit_dropped_count(&self) -> u64 {
-        self.inner.audit_dropped_count()
+        match &*self.inner {
+            SessionBackend::Embed(s) => s.audit_dropped_count(),
+            SessionBackend::Managed(s) => s.audit_dropped_count(),
+        }
     }
 
     fn flush_audit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let session = self.inner.clone();
         future_into_py(py, async move {
-            session.flush_audit().await.map_err(native_error)
+            match &*session {
+                SessionBackend::Embed(s) => s.flush_audit().await,
+                SessionBackend::Managed(s) => s.flush_audit().await,
+            }
+            .map_err(native_error)
         })
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let session = self.inner.clone();
-        let engine = self.engine.clone();
         future_into_py(py, async move {
-            let result = session.close().await;
-            let shutdown = engine.shutdown().await;
-            result.and(shutdown).map_err(native_error)
+            match &*session {
+                SessionBackend::Embed(s) => s.close().await,
+                SessionBackend::Managed(s) => s.close().await,
+            }
+            .map_err(native_error)
         })
     }
 }

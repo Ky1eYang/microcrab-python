@@ -1,7 +1,12 @@
 //! CPython adapter for the public MicroCrab embedding boundary.
 #![forbid(unsafe_code)]
 mod callback;
+mod engine;
+mod grpc_host;
+mod multi_agent;
+mod py_host;
 mod session;
+mod storage;
 mod turn;
 
 use microcrab_embed::EmbedError;
@@ -12,9 +17,12 @@ pyo3::create_exception!(microcrab._core, NativeError, pyo3::exceptions::PyRuntim
 #[pymodule]
 fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("NativeError", module.py().get_type::<NativeError>())?;
+    module.add_class::<engine::NativeEngine>()?;
     module.add_class::<session::NativeSession>()?;
     module.add_class::<turn::NativeTurn>()?;
-    module.add_class::<callback::Cancellation>()
+    module.add_class::<callback::Cancellation>()?;
+    module.add_class::<grpc_host::NativeGrpcHost>()?;
+    module.add_class::<storage::NativeMemoryStorage>()
 }
 
 fn native_error(err: EmbedError) -> PyErr {

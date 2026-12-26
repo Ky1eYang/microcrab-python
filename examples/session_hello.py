@@ -1,4 +1,4 @@
-"""Minimal in-process asyncio embedding using the real Rust Host and WASM Agent.
+"""Minimal in-process asyncio embedding using Engine, NativeHost, and a WASM Agent.
 
 Usage (offline loopback SSE fixture):
     python examples/session_hello.py --offline --wasm ../.microcrab/agents/universal.wasm
@@ -14,7 +14,7 @@ import json
 import os
 from pathlib import Path
 
-from microcrab import Model, Rule, Session, TextDelta, TurnFinished
+from microcrab import Engine, Model, Rule, Session, TextDelta, TurnFinished
 
 
 class LocalFixtureServer:
@@ -87,20 +87,22 @@ class LocalFixtureServer:
 
 
 async def run_example(model: Model, wasm_path: Path, root: Path, prompt: str) -> str:
-    async with Session(
-        model=model,
-        agent=wasm_path,
-        workspace=root,
-        permissions=[Rule.deny(), Rule.allow("todo")],
-    ) as session:
-        chunks: list[str] = []
-        async with session.stream(prompt) as turn:
-            async for event in turn:
-                if isinstance(event, TextDelta):
-                    chunks.append(event.text)
-                elif isinstance(event, TurnFinished):
-                    return event.outcome.content
-        return "".join(chunks)
+    async with Engine() as engine:
+        async with Session(
+            engine=engine,
+            model=model,
+            agent=wasm_path,
+            workspace=root,
+            permissions=[Rule.deny(), Rule.allow("todo")],
+        ) as session:
+            chunks: list[str] = []
+            async with session.stream(prompt) as turn:
+                async for event in turn:
+                    if isinstance(event, TextDelta):
+                        chunks.append(event.text)
+                    elif isinstance(event, TurnFinished):
+                        return event.outcome.content
+            return "".join(chunks)
 
 
 async def _main(args: argparse.Namespace) -> None:

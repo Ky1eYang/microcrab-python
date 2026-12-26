@@ -1,6 +1,7 @@
 //! The reader owns one EmbedTurn. Cancellation never looks up a newer session turn.
+use crate::multi_agent::TurnBackend;
 use crate::native_error;
-use microcrab_embed::{CancellationToken, EmbedError, EmbedEvent, EmbedTurn};
+use microcrab_embed::{CancellationToken, EmbedError, EmbedEvent};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -21,7 +22,7 @@ impl Drop for NativeTurn {
 }
 
 impl NativeTurn {
-    pub(crate) fn new(turn: EmbedTurn) -> Self {
+    pub(crate) fn new(turn: TurnBackend) -> Self {
         let (requests, reader) = mpsc::channel(1);
         let (done, settled) = watch::channel(None);
         let cancel = CancellationToken::new();
@@ -43,7 +44,7 @@ fn reader_stopped() -> EmbedError {
 }
 
 async fn serve(
-    mut turn: EmbedTurn,
+    mut turn: TurnBackend,
     mut reader: mpsc::Receiver<ReadRequest>,
     stop: CancellationToken,
 ) -> Result<(), EmbedError> {

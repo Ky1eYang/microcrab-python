@@ -1,6 +1,6 @@
 [package]
 name = "microcrab"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -12,10 +12,43 @@ name = "_core"
 crate-type = ["cdylib"]
 
 [dependencies]
+async-trait = "0.1"
+bytes = "1"
+futures-util = "0.3"
+globset = "0.4.21"
+hyper-util = { version = "0.1", features = ["tokio"] }
+microcrab-agent-types = { path = "../microcrab-core/crates/agent/types" }
+microcrab-auditor = { path = "../microcrab-core/crates/auditor" }
 microcrab-embed = { path = "../microcrab-core/crates/embed", default-features = false, features = ["tls-rustls", "native-host"] }
 microcrab-generate-transport = { path = "../microcrab-core/crates/transport/generate", default-features = false, features = ["tls-rustls"] }
+microcrab-host-api = { path = "../microcrab-core/crates/host/api" }
+microcrab-host-native = { path = "../microcrab-core/crates/host/native" }
+microcrab-host-protocol = { path = "../microcrab-apps/crates/hosts/protocol", default-features = false, features = ["grpc"] }
+microcrab-host-proxy = { path = "../microcrab-apps/crates/hosts/proxy" }
+microcrab-permission = { path = "../microcrab-core/crates/shared/permission" }
+microcrab-protocol = { path = "../microcrab-core/crates/shared/protocol" }
+microcrab-session = { path = "../microcrab-core/crates/session", default-features = false, features = ["wasm"] }
+microcrab-storage = { path = "../microcrab-core/crates/storage", default-features = false }
 pyo3 = "0.30"
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
+sha2 = "0.10.9"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "io-util", "net"] }
+tokio-stream = "0.1"
+tokio-util = "0.7"
+tonic = "0.13"
+tower = "0.5"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[patch."https://github.com/Ky1eYang/microcrab-core"]
+microcrab-protocol = { path = "../microcrab-core/crates/shared/protocol" }
+microcrab-permission = { path = "../microcrab-core/crates/shared/permission" }
+microcrab-auditor = { path = "../microcrab-core/crates/auditor" }
+microcrab-generate-transport = { path = "../microcrab-core/crates/transport/generate" }
+microcrab-host-api = { path = "../microcrab-core/crates/host/api" }
+microcrab-host-native = { path = "../microcrab-core/crates/host/native" }
+microcrab-agent-types = { path = "../microcrab-core/crates/agent/types" }
+microcrab-session = { path = "../microcrab-core/crates/session" }
+microcrab-storage = { path = "../microcrab-core/crates/storage" }

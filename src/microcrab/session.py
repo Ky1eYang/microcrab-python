@@ -11,6 +11,8 @@ from typing import Any, Self, TypeVar
 from . import _core
 from ._callbacks import Callbacks
 from .api import (
+    AgentProbeReport,
+    AgentSpec,
     AuditEvent,
     ChoiceQuestion,
     Decision,
@@ -35,6 +37,8 @@ from .api import (
     TurnOutcome,
     _event,
 )
+from .hosts import HostCarrier
+from .storage import StorageBackend
 
 _T = TypeVar("_T")
 
@@ -76,18 +80,97 @@ async def _cleanup(operation: Awaitable[None], primary: BaseException | None) ->
             primary.add_note(f"cleanup also failed: {error}")
 
 
+def _resolve_agent_input(
+    agent: str | Path | bytes | bytearray | AgentSpec | None,
+    sha256: str | None = None,
+    *,
+    cwd: Path,
+) -> tuple[Path | None, bytes | None, str | None]:
+    if isinstance(agent, AgentSpec):
+        if sha256 is not None:
+            raise ValueError("pass sha256 either on AgentSpec or as agent_sha256, not both")
+        source: str | Path | bytes | bytearray | None = agent.source
+        digest = agent.sha256
+    else:
+        source = agent
+        digest = sha256
+    if isinstance(source, (bytes, bytearray)):
+        return (None, bytes(source), digest)
+    if isinstance(source, (str, Path)):
+        p = Path(source)
+        return (p if p.is_absolute() else cwd / p, None, digest)
+    if source is None:
+        return (None, None, digest)
+    raise TypeError("agent must be a Path, str, bytes, bytearray, AgentSpec, or None")
+
+
+class Engine:
+    """Reusable process-level MicroCrab engine sharing Tokio runtime & WASM probing."""
+
+    def __init__(self) -> None:
+        self._native = _core.NativeEngine()
+        self._closed = False
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        typ: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.close()
+
+    async def probe_agent(
+        self,
+        agent: str | Path | bytes | bytearray | AgentSpec,
+        *,
+        host: HostCarrier | None = None,
+        workspace: str | Path | None = None,
+    ) -> AgentProbeReport:
+        if self._closed:
+            raise MicroCrabError("closed", "engine is closed")
+        if host is not None and not isinstance(host, HostCarrier):
+            raise TypeError("host must be a HostCarrier or None")
+        if host is not None and workspace is not None:
+            raise ValueError("specify at most one of host or workspace")
+        cwd = Path.cwd()
+        agent_path, agent_bytes, _ = _resolve_agent_input(agent, cwd=cwd)
+        ws_path = None
+        if workspace is not None:
+            p = Path(workspace)
+            ws_path = p if p.is_absolute() else cwd / p
+        raw = await _native(
+            self._native.probe_agent(agent_path, agent_bytes, host, ws_path)
+        )
+        return AgentProbeReport._parse(json.loads(raw))
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await _native(self._native.shutdown())
+
+
 class Session:
-    """Open an in-memory session with a local NativeHost using async with."""
+    """Open a MicroCrab session with pluggable Engine, Host, Storage, and multi-WASM subagents."""
 
     def __init__(
         self,
         *,
         model: Model,
         roles: ModelRoles | None = None,
-        agent: str | Path | bytes | bytearray | None = None,
+        engine: Engine | None = None,
+        session_id: str | None = None,
+        storage: StorageBackend | None = None,
+        owner: str = "local",
+        restore: bool = False,
+        agent: str | Path | bytes | bytearray | AgentSpec | None = None,
         agent_sha256: str | None = None,
+        subagents: Sequence[str | Path | bytes | bytearray | AgentSpec] = (),
         mode: str | None = None,
-        host: None = None,
+        host: HostCarrier | None = None,
         workspace: str | Path | None = None,
         system: str | None = None,
         tools: Sequence[Tool] = (),
@@ -97,8 +180,18 @@ class Session:
         on_audit: Callable[[AuditEvent], Awaitable[None]] | None = None,
         permission_timeout_ms: int = 120_000,
     ):
-        if host is not None:
-            raise TypeError("this build supports only the default local Host")
+        if host is not None and not isinstance(host, HostCarrier):
+            raise TypeError("host must be a HostCarrier or None")
+        if host is not None and workspace is not None:
+            raise ValueError("specify at most one of host or workspace")
+        if engine is not None and not isinstance(engine, Engine):
+            raise TypeError("engine must be an Engine or None")
+        if storage is not None and not isinstance(storage, StorageBackend):
+            raise TypeError("storage must be a StorageBackend or None")
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("owner must be a nonempty string")
+        if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
+            raise ValueError("session_id must be a nonempty string or None")
         if not isinstance(model, Model):
             raise TypeError("model must be a Model")
         if roles is not None and not isinstance(roles, ModelRoles):
@@ -109,16 +202,19 @@ class Session:
             raise ValueError("permission_timeout_ms must be a positive integer in range")
         if agent_sha256 is not None and (not isinstance(agent_sha256, str) or not agent_sha256.strip()):
             raise ValueError("agent_sha256 must be a nonempty string or None")
+        if isinstance(subagents, (str, bytes, bytearray)):
+            raise TypeError("subagents must be a sequence of agent specs, not bytes or str")
 
-        self._agent_path: Path | None = None
-        self._agent_bytes: bytes | None = None
-        if isinstance(agent, (bytes, bytearray)):
-            self._agent_bytes = bytes(agent)
-        elif isinstance(agent, (str, Path)):
-            self._agent_path = Path(agent)
-        elif agent is not None:
-            raise TypeError("agent must be a Path, str, bytes, bytearray, or None")
-
+        cwd = Path.cwd()
+        self._agent_path, self._agent_bytes, resolved_sha256 = _resolve_agent_input(
+            agent, agent_sha256, cwd=cwd
+        )
+        self._subagents: list[tuple[Path | None, bytes | None, str | None]] = [
+            _resolve_agent_input(item, cwd=cwd) for item in subagents
+        ]
+        self._engine = engine
+        self._host = host
+        self._storage = storage
         self._workspace = Path(workspace) if workspace is not None else Path(".")
         self._roles = roles if roles is not None else ModelRoles()
         tools = tuple(tools)
@@ -127,9 +223,12 @@ class Session:
             {
                 "model": model._payload(),
                 "roles": self._roles._payload(),
+                "session_id": session_id,
+                "owner": owner,
+                "restore": bool(restore),
                 "mode": mode,
                 "system": system,
-                "agent_sha256": agent_sha256,
+                "agent_sha256": resolved_sha256,
                 "tools": [
                     {"name": t.name, "description": t.description, "parameters": dict(t.parameters)}
                     for t in tools
@@ -168,16 +267,26 @@ class Session:
             raise MicroCrabError("closed", "a session can only be entered once")
         self._loop = asyncio.get_running_loop()
         cwd = Path.cwd()
-        agent_path = cwd / self._agent_path if self._agent_path is not None else None
+        agent_path = (
+            self._agent_path
+            if self._agent_path is None or self._agent_path.is_absolute()
+            else cwd / self._agent_path
+        )
+        ws_path = self._workspace if self._workspace.is_absolute() else cwd / self._workspace
         options, self._options = self._options, ""
+        subagents = self._subagents or None
         self._opening = asyncio.create_task(
             _native(
                 _core.NativeSession.open(
                     options,
                     self._callbacks,
-                    cwd / self._workspace,
+                    ws_path,
                     agent_path,
                     self._agent_bytes,
+                    self._engine._native if self._engine is not None else None,
+                    self._host,
+                    self._storage,
+                    subagents,
                 )
             )
         )
@@ -193,6 +302,7 @@ class Session:
         finally:
             self._opening = None
             self._agent_bytes = None
+            self._subagents = []
 
     async def __aexit__(
         self,

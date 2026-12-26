@@ -676,6 +676,54 @@ class TurnFinished:
 Event = TextDelta | ReasoningDelta | ToolCallDelta | ModelFinished | TurnFinished
 
 
+@dataclass(frozen=True)
+class AgentSpec:
+    """Explicit WASM agent component specification with optional SHA-256 verification."""
+
+    source: str | Path | bytes | bytearray = field(repr=False)
+    _: KW_ONLY
+    sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, (str, Path, bytes, bytearray)):
+            raise TypeError("AgentSpec.source must be a str, Path, bytes, or bytearray")
+        if self.sha256 is not None and (not isinstance(self.sha256, str) or not self.sha256.strip()):
+            raise ValueError("AgentSpec.sha256 must be a nonempty string or None")
+
+
+@dataclass(frozen=True)
+class ProbedAgent:
+    name: str
+    modes: tuple[str, ...]
+    tools: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AgentProbeReport:
+    healthy: bool
+    digest: str
+    agents: tuple[ProbedAgent, ...]
+    failure_phase: str | None = None
+    failure_code: str | None = None
+    diagnostic: str | None = None
+
+    @classmethod
+    def _parse(cls, data: dict[str, Any]) -> AgentProbeReport:
+        agents: list[ProbedAgent] = []
+        for raw_agent in data.get("agents", ()):
+            modes = tuple(m["name"] for m in raw_agent.get("modes", ()))
+            tools = tuple(t["name"] for t in raw_agent.get("tools", ()))
+            agents.append(ProbedAgent(name=raw_agent["name"], modes=modes, tools=tools))
+        return cls(
+            healthy=bool(data.get("healthy", False)),
+            digest=str(data.get("digest", "")),
+            agents=tuple(agents),
+            failure_phase=data.get("failure_phase"),
+            failure_code=data.get("failure_code"),
+            diagnostic=data.get("diagnostic"),
+        )
+
+
 def _event(data: str) -> Event:
     envelope = json.loads(data)
     if envelope["type"] == "finished":
