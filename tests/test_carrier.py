@@ -300,9 +300,8 @@ class CarrierTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("reviewer", deploy_payload)
 
     async def test_sqlite_storage_restore_and_tenant_isolation(self) -> None:
-        universal = os.environ.get("MICROCRAB_UNIVERSAL_WASM")
-        if not universal:
-            self.skipTest("set MICROCRAB_UNIVERSAL_WASM")
+        universal_env = os.environ.get("MICROCRAB_UNIVERSAL_WASM")
+        agent: Path | AgentSpec = Path(universal_env) if universal_env else AgentSpec.universal()
 
         db_path = self.tmp_dir / "sessions.sqlite3"
         vfs = MemoryVfs({"note.txt": "alpha\n"})
@@ -318,7 +317,7 @@ class CarrierTests(unittest.IsolatedAsyncioTestCase):
                 storage=store,
                 host=host,
                 model=self.model,
-                agent=Path(universal),
+                agent=agent,
             ) as session:
                 out1 = await session.run("Remember the codeword cobalt-42.")
                 self.assertEqual(out1.content, "remembered-cobalt-42")
@@ -334,7 +333,7 @@ class CarrierTests(unittest.IsolatedAsyncioTestCase):
                 restore=True,
                 host=host,
                 model=self.model,
-                agent=Path(universal),
+                agent=agent,
             ) as session:
                 out2 = await session.run("What was the codeword?")
                 self.assertEqual(out2.content, "confirmed-restore")
@@ -352,7 +351,7 @@ class CarrierTests(unittest.IsolatedAsyncioTestCase):
                     restore=True,
                     host=host,
                     model=self.model,
-                    agent=Path(universal),
+                    agent=agent,
                 ):
                     pass
 
@@ -365,7 +364,7 @@ class CarrierTests(unittest.IsolatedAsyncioTestCase):
                     restore=True,
                     host=host,
                     model=self.model,
-                    agent=Path(universal),
+                    agent=agent,
                 ):
                     pass
 

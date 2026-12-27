@@ -391,8 +391,13 @@ class LocalSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("second-marker", sent)
 
     async def test_universal_bytes_digest_and_empty_slash(self):
-        path = Path(os.environ["MICROCRAB_UNIVERSAL_WASM"])
-        data = path.read_bytes()
+        env_path = os.environ.get("MICROCRAB_UNIVERSAL_WASM")
+        if env_path:
+            data = Path(env_path).read_bytes()
+        else:
+            from microcrab import agents
+
+            data = agents.universal_bytes()
         expected_digest = hashlib.sha256(data).hexdigest()
 
         with self.assertRaisesRegex(MicroCrabError, "SHA-256 mismatch"):
@@ -404,7 +409,10 @@ class LocalSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await session.list_slash_commands(), [])
 
     async def test_real_coding_agent_slash_and_python(self):
-        path = Path(os.environ["MICROCRAB_CODING_WASM"])
+        coding = os.environ.get("MICROCRAB_CODING_WASM")
+        if not coding:
+            self.skipTest("set MICROCRAB_CODING_WASM")
+        path = Path(coding)
         data = path.read_bytes()
         (self.workspace / "README.md").write_text("workspace-marker", encoding="utf8")
         self.script = [call("read", path="README.md"), call("lookup", key="local"), "done"]
