@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -84,5 +84,7 @@ class Callbacks:
                 }, allow_nan=False)
             if isinstance(result, str):
                 return json.dumps({"content": result})
-            raise TypeError("tool must return text or ToolFailure")
+            if isinstance(result, (Mapping, Sequence)) and not isinstance(result, (bytes, bytearray)):
+                return json.dumps({"content": json.dumps(result, ensure_ascii=False, allow_nan=False)})
+            raise TypeError("tool must return str, JSON-serializable mapping/sequence, or ToolFailure")
         raise RuntimeError("unregistered callback")

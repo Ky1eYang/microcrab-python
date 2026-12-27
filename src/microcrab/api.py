@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
@@ -28,6 +29,125 @@ class Model:
     max_request_bytes: int | None = None
     reasoning_effort: str | None = None
     max_output_tokens: int | None = None
+
+    @classmethod
+    def openai(
+        cls,
+        model: str = "gpt-4o-mini",
+        *,
+        api_key: str | None = None,
+        base_url: str = "https://api.openai.com/v1",
+        protocol: Literal["openai-compatible", "openai"] = "openai-compatible",
+        headers: Mapping[str, str] | None = None,
+        timeout_ms: int = 60_000,
+        reasoning_effort: str | None = None,
+        max_output_tokens: int | None = None,
+    ) -> Model:
+        """Build a Model for OpenAI or an OpenAI-compatible chat completions endpoint."""
+        endpoint = base_url.rstrip("/")
+        if not endpoint.endswith(("/chat/completions", "/responses")):
+            endpoint = f"{endpoint}/chat/completions"
+        return cls(
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            protocol=protocol,
+            headers=headers,
+            timeout_ms=timeout_ms,
+            reasoning_effort=reasoning_effort,
+            max_output_tokens=max_output_tokens,
+        )
+
+    @classmethod
+    def anthropic(
+        cls,
+        model: str = "claude-3-7-sonnet-latest",
+        *,
+        api_key: str | None = None,
+        endpoint: str = "https://api.anthropic.com/v1/messages",
+        headers: Mapping[str, str] | None = None,
+        timeout_ms: int = 60_000,
+        max_output_tokens: int | None = None,
+    ) -> Model:
+        """Build a Model for the Anthropic Messages API."""
+        return cls(
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            protocol="anthropic",
+            headers=headers,
+            timeout_ms=timeout_ms,
+            max_output_tokens=max_output_tokens,
+        )
+
+    @classmethod
+    def google(
+        cls,
+        model: str = "gemini-2.5-flash",
+        *,
+        api_key: str | None = None,
+        base_url: str = "https://generativelanguage.googleapis.com/v1beta",
+        headers: Mapping[str, str] | None = None,
+        timeout_ms: int = 60_000,
+        max_output_tokens: int | None = None,
+    ) -> Model:
+        """Build a Model for the Google Gemini API."""
+        endpoint = f"{base_url.rstrip('/')}/models/{model}:streamGenerateContent"
+        return cls(
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            protocol="google",
+            headers=headers,
+            timeout_ms=timeout_ms,
+            max_output_tokens=max_output_tokens,
+        )
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        model: str | None = None,
+        endpoint: str | None = None,
+        api_key: str | None = None,
+        protocol: Literal["openai-compatible", "openai", "anthropic", "google"] | None = None,
+        timeout_ms: int = 60_000,
+        reasoning_effort: str | None = None,
+        max_output_tokens: int | None = None,
+    ) -> Model:
+        """Build a Model from standard environment variables.
+
+        Checks `MICROCRAB_MODEL` / `OPENAI_MODEL`, `MICROCRAB_ENDPOINT` / `OPENAI_BASE_URL`,
+        `MICROCRAB_API_KEY` / `OPENAI_API_KEY`, and `MICROCRAB_PROTOCOL`.
+        """
+        resolved_model = model or os.environ.get("MICROCRAB_MODEL") or os.environ.get("OPENAI_MODEL")
+        if not resolved_model:
+            raise ValueError("model is required (pass model=... or set MICROCRAB_MODEL / OPENAI_MODEL)")
+        resolved_protocol = (
+            protocol
+            or os.environ.get("MICROCRAB_PROTOCOL")
+            or "openai-compatible"
+        )
+        resolved_key = api_key or os.environ.get("MICROCRAB_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        resolved_endpoint = (
+            endpoint
+            or os.environ.get("MICROCRAB_ENDPOINT")
+            or os.environ.get("OPENAI_BASE_URL")
+            or "https://api.openai.com/v1/chat/completions"
+        )
+        if resolved_protocol in ("openai-compatible", "openai"):
+            trimmed = resolved_endpoint.rstrip("/")
+            if not trimmed.endswith(("/chat/completions", "/responses")):
+                resolved_endpoint = f"{trimmed}/chat/completions"
+        return cls(
+            endpoint=resolved_endpoint,
+            model=resolved_model,
+            api_key=resolved_key,
+            protocol=resolved_protocol,  # type: ignore[arg-type]
+            timeout_ms=timeout_ms,
+            reasoning_effort=reasoning_effort,
+            max_output_tokens=max_output_tokens,
+        )
 
     def _payload(self) -> dict[str, Any]:
         return {
@@ -269,19 +389,22 @@ class ToolFailure:
     retryable: bool = False
 
 
+ToolReturn = str | Mapping[str, Any] | Sequence[Any] | ToolFailure
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
     description: str
     parameters: Mapping[str, Any]
-    handler: Callable[[ToolCall], Awaitable[str | ToolFailure]] = field(repr=False)
+    handler: Callable[[ToolCall], Awaitable[ToolReturn]] = field(repr=False)
 
 
 def tool(*, name: str, description: str, parameters: Mapping[str, Any]) -> Callable[
-    [Callable[[ToolCall], Awaitable[str | ToolFailure]]], Tool
+    [Callable[[ToolCall], Awaitable[ToolReturn]]], Tool
 ]:
     """Register an async Python tool with an explicit JSON object schema."""
-    def decorate(handler: Callable[[ToolCall], Awaitable[str | ToolFailure]]) -> Tool:
+    def decorate(handler: Callable[[ToolCall], Awaitable[ToolReturn]]) -> Tool:
         if not inspect.iscoroutinefunction(handler):
             raise TypeError("tool handler must be an async function")
         return Tool(name, description, parameters, handler)
@@ -689,6 +812,13 @@ class AgentSpec:
             raise TypeError("AgentSpec.source must be a str, Path, bytes, or bytearray")
         if self.sha256 is not None and (not isinstance(self.sha256, str) or not self.sha256.strip()):
             raise ValueError("AgentSpec.sha256 must be a nonempty string or None")
+
+    @classmethod
+    def universal(cls) -> AgentSpec:
+        """Return the SHA-256 verified bundled `universal.wasm` agent component."""
+        from . import agents
+
+        return agents.universal()
 
 
 @dataclass(frozen=True)

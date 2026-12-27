@@ -1,9 +1,36 @@
 [project]
 name = "microcrab"
-version = "0.3.0"
-description = "Async Python bindings for the microcrab agent session runtime"
+dynamic = ["version"]
+description = "Async Python bindings for the MicroCrab agent session runtime with bundled universal WASM agent"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [{ name = "microcrab contributors" }]
+keywords = ["ai", "agent", "wasm", "runtime", "async", "llm", "microcrab"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Ky1eYang/microcrab-core"
+Repository = "https://github.com/Ky1eYang/microcrab-python"
+Documentation = "https://github.com/Ky1eYang/microcrab-python#readme"
+Changelog = "https://github.com/Ky1eYang/microcrab-python/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Ky1eYang/microcrab-python/issues"
 
 [dependency-groups]
 dev = ["maturin>=1.13,<2"]
@@ -16,6 +43,20 @@ build-backend = "maturin"
 module-name = "microcrab._core"
 python-packages = ["microcrab"]
 python-source = "src"
+strip = true
+exclude = [
+    "split-project.json",
+    "uv.lock",
+    "tests/**",
+    "examples/**",
+    ".github/**",
+]
 
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.rs" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "src/**/*.rs" },
+    { file = "src/microcrab/agents/*.wasm" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+]

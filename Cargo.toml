@@ -1,8 +1,11 @@
 [package]
 name = "microcrab"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
+rust-version = "1.95.0"
 license = "MIT"
+repository = "https://github.com/Ky1eYang/microcrab-python"
+description = "Async Python bindings for the MicroCrab agent session runtime"
 publish = false
 
 [workspace]
@@ -17,19 +20,19 @@ bytes = "1"
 futures-util = "0.3"
 globset = "0.4.21"
 hyper-util = { version = "0.1", features = ["tokio"] }
-microcrab-agent-types = { path = "../microcrab-core/crates/agent/types" }
-microcrab-auditor = { path = "../microcrab-core/crates/auditor" }
-microcrab-embed = { path = "../microcrab-core/crates/embed", default-features = false, features = ["tls-rustls", "native-host"] }
-microcrab-generate-transport = { path = "../microcrab-core/crates/transport/generate", default-features = false, features = ["tls-rustls"] }
-microcrab-host-api = { path = "../microcrab-core/crates/host/api" }
-microcrab-host-native = { path = "../microcrab-core/crates/host/native" }
-microcrab-host-protocol = { path = "../microcrab-apps/crates/hosts/protocol", default-features = false, features = ["grpc"] }
-microcrab-host-proxy = { path = "../microcrab-apps/crates/hosts/proxy" }
-microcrab-permission = { path = "../microcrab-core/crates/shared/permission" }
-microcrab-protocol = { path = "../microcrab-core/crates/shared/protocol" }
-microcrab-session = { path = "../microcrab-core/crates/session", default-features = false, features = ["wasm"] }
-microcrab-storage = { path = "../microcrab-core/crates/storage", default-features = false }
-pyo3 = "0.30"
+microcrab-agent-types = "0.7.0"
+microcrab-auditor = "0.7.0"
+microcrab-embed = { version = "0.7.4", default-features = false, features = ["tls-rustls", "native-host"] }
+microcrab-generate-transport = { version = "0.7.2", default-features = false, features = ["tls-rustls"] }
+microcrab-host-api = "0.6.19"
+microcrab-host-native = "0.6.19"
+microcrab-host-protocol = { git = "https://github.com/Ky1eYang/microcrab-apps", rev = "4763987b74508fe828f172256a18a68295aba677", default-features = false, features = ["grpc"] }
+microcrab-host-proxy = { git = "https://github.com/Ky1eYang/microcrab-apps", rev = "4763987b74508fe828f172256a18a68295aba677" }
+microcrab-permission = "0.7.0"
+microcrab-protocol = "0.6.19"
+microcrab-session = { version = "0.7.4", default-features = false, features = ["wasm"] }
+microcrab-storage = { version = "0.7.4", default-features = false }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 serde = { version = "1", features = ["derive"] }
@@ -43,12 +46,12 @@ tower = "0.5"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [patch."https://github.com/Ky1eYang/microcrab-core"]
-microcrab-protocol = { path = "../microcrab-core/crates/shared/protocol" }
-microcrab-permission = { path = "../microcrab-core/crates/shared/permission" }
-microcrab-auditor = { path = "../microcrab-core/crates/auditor" }
-microcrab-generate-transport = { path = "../microcrab-core/crates/transport/generate" }
-microcrab-host-api = { path = "../microcrab-core/crates/host/api" }
-microcrab-host-native = { path = "../microcrab-core/crates/host/native" }
-microcrab-agent-types = { path = "../microcrab-core/crates/agent/types" }
-microcrab-session = { path = "../microcrab-core/crates/session" }
-microcrab-storage = { path = "../microcrab-core/crates/storage" }
+microcrab-protocol = "0.6.19"
+microcrab-permission = "0.7.0"
+microcrab-auditor = "0.7.0"
+microcrab-generate-transport = "0.7.2"
+microcrab-host-api = "0.6.19"
+microcrab-host-native = "0.6.19"
+microcrab-agent-types = "0.7.0"
+microcrab-session = "0.7.4"
+microcrab-storage = "0.7.4"

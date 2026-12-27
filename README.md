@@ -48,7 +48,50 @@ invariants.
   (and optional `action_review=True`), redacted `on_audit`, typed `Input`
   (`TextPart`, `ImagePart`), and `checkpoint()` / `travel(Travel.undo() | Travel.redo())`.
 
+## Installation
+
+```sh
+pip install microcrab
+```
+
+`microcrab` ships prebuilt `abi3` wheels for Linux (`manylinux` x86_64 / aarch64)
+and Windows (`x64`) on Python 3.11+, with a SHA-256 verified `universal.wasm`
+agent bundled inside the package (`AgentSpec.universal()`).
+
 ## Quick Use
+
+### 0. Zero-Setup Bundled `universal.wasm` + `Model.from_env()`
+
+```python
+import asyncio
+from microcrab import AgentSpec, Engine, Hostless, Model, Rule, tool
+
+
+@tool(
+    name="get_status",
+    description="Return structured runtime status.",
+    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+)
+async def get_status(call):
+    return {"healthy": True, "version": "0.3.1"}  # dicts/lists auto-serialize to JSON
+
+
+async def main() -> None:
+    model = Model.from_env(model="gpt-4o-mini")  # reads MICROCRAB_* / OPENAI_*
+    async with Engine() as engine:
+        async with engine.session(
+            model=model,
+            host=Hostless(),
+            agent=AgentSpec.universal(),
+            tools=[get_status],
+            permissions=[Rule.allow("get_status")],
+        ) as session:
+            outcome = await session.run("Check runtime status.")
+            print(outcome.content)
+
+
+asyncio.run(main())
+```
 
 ### 1. Virtual `MemoryVfs` + Durable `SqliteStorage` (`restore=True`)
 
@@ -245,12 +288,12 @@ provider.
 
 ## Build from Source
 
-Requires Rust (edition 2024), Python 3.11+, `maturin`, and sibling
-`microcrab-core` / `microcrab-apps` checkouts (`../microcrab-core` and
-`../microcrab-apps`):
+Requires Rust (edition 2024, MSRV 1.95.0), Python 3.11+, and `maturin`. Core
+crates resolve directly from crates.io (and `microcrab-host-proxy` /
+`microcrab-host-protocol` from pinned GitHub commits):
 
 ```sh
-maturin build --manifest-path Cargo.toml --out dist --locked --offline
+maturin build --release --manifest-path Cargo.toml --out dist --locked
 pip install dist/microcrab-*.whl
 ```
 

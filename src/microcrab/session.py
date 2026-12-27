@@ -152,6 +152,55 @@ class Engine:
         self._closed = True
         await _native(self._native.shutdown())
 
+    def session(
+        self,
+        *,
+        model: Model,
+        roles: ModelRoles | None = None,
+        session_id: str | None = None,
+        storage: StorageBackend | None = None,
+        owner: str = "local",
+        restore: bool = False,
+        agent: str | Path | bytes | bytearray | AgentSpec | None = None,
+        agent_sha256: str | None = None,
+        subagents: Sequence[str | Path | bytes | bytearray | AgentSpec] = (),
+        mode: str | None = None,
+        host: HostCarrier | None = None,
+        workspace: str | Path | None = None,
+        system: str | None = None,
+        tools: Sequence[Tool] = (),
+        permissions: Sequence[Rule] = (),
+        on_permission: Callable[[PermissionRequest], Awaitable[Decision]] | None = None,
+        action_review: bool = False,
+        on_audit: Callable[[AuditEvent], Awaitable[None]] | None = None,
+        permission_timeout_ms: int = 120_000,
+    ) -> Session:
+        """Create a `Session` bound to this shared `Engine`."""
+        if self._closed:
+            raise MicroCrabError("closed", "engine is closed")
+        return Session(
+            model=model,
+            roles=roles,
+            engine=self,
+            session_id=session_id,
+            storage=storage,
+            owner=owner,
+            restore=restore,
+            agent=agent,
+            agent_sha256=agent_sha256,
+            subagents=subagents,
+            mode=mode,
+            host=host,
+            workspace=workspace,
+            system=system,
+            tools=tools,
+            permissions=permissions,
+            on_permission=on_permission,
+            action_review=action_review,
+            on_audit=on_audit,
+            permission_timeout_ms=permission_timeout_ms,
+        )
+
 
 class Session:
     """Open a MicroCrab session with pluggable Engine, Host, Storage, and multi-WASM subagents."""

@@ -1,5 +1,12 @@
 """MicroCrab sessions in the calling CPython process."""
-from . import hosts, storage
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
+from . import agents, hosts, storage
+
+try:
+    __version__ = _pkg_version("microcrab")
+except PackageNotFoundError:
+    __version__ = "0.3.1"
 from .api import (
     AgentProbeReport,
     AgentSpec,
@@ -143,6 +150,8 @@ __all__ = [
     "TurnFinished",
     "TurnOutcome",
     "Usage",
+    "__version__",
+    "agents",
     "hosts",
     "storage",
     "tool",
